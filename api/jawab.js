@@ -11,9 +11,9 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Gunakan metode POST' });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {
-    return res.status(500).json({ error: 'GEMINI_API_KEY belum dipasang di Vercel.' });
+    return res.status(500).json({ error: 'GROQ_API_KEY belum dipasang di Vercel.' });
   }
 
   try {
@@ -22,8 +22,17 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Daftar soal kosong.' });
     }
 
-    const parts = [
+    const hasImages = questions.some(
+      (q) => Array.isArray(q.images) && q.images.length > 0
+    );
+
+    const model = hasImages
+      ? 'meta-llama/llama-4-scout-17b-16e-instruct'
+      : 'llama-3.3-70b-versatile';
+
+    const contentParts = [
       {
+        type: 'text',
         text: `Kamu adalah guru ahli. Jawab semua soal pilihan ganda berikut dengan akurat (perhatikan juga gambar jika ada).
 Balas HANYA dalam format JSON objek dengan pasangan "ID": "HURUF_JAWABAN" (huruf kapital A, B, C, D, atau E).
 Contoh format balasan: {"q-1": "B", "q-2": "C"}`
@@ -31,37 +40,49 @@ Contoh format balasan: {"q-1": "B", "q-2": "C"}`
     ];
 
     for (const q of questions) {
-      parts.push({ text: `\n\nID: ${q.id}\nSoal: ${q.text}` });
+      const opsi = (q.options || [])
+        .map((o) => `${o.label}. ${o.text}`)
+        .join('\n');
+
+      contentParts.push({
+        type: 'text',
+        text: `\n\nID: ${q.id}\nSoal: ${q.text}\n${opsi}`
+      });
 
       if (Array.isArray(q.images) && q.images.length > 0) {
         for (const imgUrl of q.images) {
-          const match = typeof imgUrl === 'string' && imgUrl.match(/^data:([^;]+);base64,(.+)$/);
-          if (match) {
-            parts.push({
-              inlineData: {
-                mimeType: match[1],
-                data: match[2]
-              }
+          if (typeof imgUrl === 'string' && imgUrl.startsWith('data:image/')) {
+            contentParts.push({
+              type: 'image_url',
+              image_url: { url: imgUrl }
             });
           }
         }
       }
-
-      const opsi = (q.options || []).map((o) => `${o.label}. ${o.text}`).join('\n');
-      parts.push({ text: `\n${opsi}` });
     }
 
+    const messages = hasImages
+      ? [{ role: 'user', content: contentParts }]
+      : [
+          {
+            role: 'user',
+            content: contentParts.map((p) => p.text).join('')
+          }
+        ];
+
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+      'https://api.groq.com/openai/v1/chat/completions',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`
+        },
         body: JSON.stringify({
-          contents: [{ parts }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.1
-          }
+          model,
+          messages,
+          response_format: { type: 'json_object' },
+          temperature: 0.1
         })
       }
     );
@@ -69,11 +90,11 @@ Contoh format balasan: {"q-1": "B", "q-2": "C"}`
     const data = await response.json();
     if (!response.ok) {
       return res.status(response.status).json({
-        error: data?.error?.message || 'Gagal menghubungi Gemini API.'
+        error: data?.error?.message || 'Gagal menghubungi Groq API.'
       });
     }
 
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+    const rawText = data?.choices?.[0]?.message?.content || '{}';
     const answers = JSON.parse(rawText);
 
     return res.status(200).json({ answers });
