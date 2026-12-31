@@ -211,13 +211,13 @@ async function explainQuestionWithGroq(question, apiKey, readingContext = '') {
   const systemPrompt =
     'Kamu adalah guru yang ramah dan pintar untuk tingkat SD, SMP, SMA, dan pengetahuan umum. ' +
     'Berikan penjelasan singkat dalam bahasa Indonesia yang jelas, padat, dan mudah dipahami (maksimal 2 kalimat saja, tanpa basa-basi). ' +
-    'WAJIB awali penjelasan persis dengan format: "Jawaban yang benar [HURUF], karena ..." (contoh: "Jawaban yang benar B, karena ..."). ' +
+    'WAJIB awali penjelasan persis dengan format: "Jawabannya: [HURUF], Penjelasan: " (contoh: "Jawabannya: B, Penjelasan: "). ' +
     'JANGAN menuliskan ulang teks isi pilihan jawaban di dalam kurung setelah huruf (A/B/C/D/E) agar kotak penjelasan tetap ringkas. ' +
-    'Pastikan alasan yang dijelaskan selaras langsung dengan isi pilihan jawaban yang benar (jika soal hitungan, sertakan langkah hitung singkatnya). ' +
+    'Pastikan alasan yang dijelaskan selaras langsung dengan isi pilihan Jawabannya (jika soal hitungan, sertakan langkah hitung singkatnya). ' +
     (hasContext
       ? 'Jika soal merujuk pada bahan bacaan/catatan yang dilampirkan, dasarkan penjelasan pada isi bacaan tersebut; jika tidak berkaitan, gunakan pengetahuan umum. '
       : '') +
-    'Balas HANYA dengan objek JSON valid berformat {"explanation": "Jawaban yang benar X, karena ..."}.';
+    'Balas HANYA dengan objek JSON valid berformat {"explanation": "Jawabannya: X, Penjelasan:"}.';
 
   const opsi = (question.options || []).map((o) => `${o.label}. ${o.text}`).join('\n');
   const keyInfo = question.correctKey
@@ -228,7 +228,7 @@ async function explainQuestionWithGroq(question, apiKey, readingContext = '') {
     ? `=== BAHAN BACAAN / CATATAN DOKUMEN SOAL ===\n${readingContext}\n=== AKHIR BAHAN BACAAN ===\n\n`
     : '';
 
-  const textPrompt = `${contextBlock}Jelaskan secara singkat (1-2 kalimat) dengan awalan wajib "Jawaban yang benar [HURUF], karena ..." tanpa menyalin teks opsi di sebelah hurufnya:\n\nSoal: ${question.text}\n${opsi}${keyInfo}`;
+  const textPrompt = `${contextBlock}Jelaskan secara singkat (1-2 kalimat) dengan awalan wajib "Jawabannya: [HURUF], Penjelasan: " tanpa menyalin teks opsi di sebelah hurufnya:\n\nSoal: ${question.text}\n${opsi}${keyInfo}`;
 
   let userContent;
   if (hasImages) {
