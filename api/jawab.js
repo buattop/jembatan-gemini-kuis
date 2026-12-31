@@ -83,7 +83,7 @@ ${keyInfo}`;
         : textPrompt;
 
       const model = hasImages
-        ? 'meta-llama/llama-4-scout-17b-16e-instruct'
+        ? 'qwen/qwen3.8-27b'
         : 'openai/gpt-oss-120b';
 
       const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -152,7 +152,7 @@ ${formatOptions(firstQ.options)}`;
           Authorization: `Bearer ${GROQ_API_KEY}`
         },
         body: JSON.stringify({
-          model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+          model: 'qwen/qwen3.8-27b',
           messages: [
             {
               role: 'system',
