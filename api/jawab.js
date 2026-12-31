@@ -7,10 +7,8 @@ const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const TEXT_MODEL = 'openai/gpt-oss-120b';
 // Cadangan 2 model Vision Groq: utama Llama 4 Scout, cadangan Llama 4 Maverick
 const VISION_MODELS = [
-  'meta-llama/llama-4-scout-17b-16e-instruct',
-  'meta-llama/llama-4-maverick-17b-16e-instruct'
-];
-const MAX_IMAGES_PER_REQUEST = 3; // Batas resmi gambar per request di Groq Vision
+     'qwen/qwen3.8-27b'
+   ];const MAX_IMAGES_PER_REQUEST = 3; // Batas resmi gambar per request di Groq Vision
 
 /**
  * Mengurai teks balasan JSON dari AI secara aman (termasuk jika dibungkus ```json).
