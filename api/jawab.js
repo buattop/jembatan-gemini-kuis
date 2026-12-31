@@ -173,35 +173,6 @@ async function solveChunkWithGroq(chunk, apiKey) {
   throw new Error(lastErrorMessage);
 }
 
-  const payload = {
-    model,
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userContent }
-    ],
-    response_format: { type: 'json_object' },
-    temperature: 0.1,
-    reasoning_effort: 'low'
-  };
-
-  const response = await fetch(GROQ_API_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`
-    },
-    body: JSON.stringify(payload)
-  });
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data?.error?.message || `Groq API merespons status ${response.status}.`);
-  }
-
-  const content = data?.choices?.[0]?.message?.content || '{}';
-  return safeParseJsonObject(content);
-}
-
 module.exports = async function handler(req, res) {
   // Izinkan akses dari GitHub Pages (CORS)
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -276,4 +247,4 @@ module.exports = async function handler(req, res) {
       error: err.message || 'Terjadi kesalahan pada server jembatan AI.'
     });
   }
-}
+};
