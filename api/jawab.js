@@ -1,365 +1,197 @@
-// ============================================================================
-// SERVERLESS API JEMBATAN GROQ AI UNTUK APLIKASI LATIHAN SOAL PG
-// Mendukung soal teks (openai/gpt-oss-120b) & soal bergambar (Qwen 3.8 27B Vision)
-// ============================================================================
-
-const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const TEXT_MODEL = 'openai/gpt-oss-120b';
-// Model Vision aktif resmi di Groq Free Tier
-const VISION_MODELS = [
-  'qwen/qwen3.8-27b'
-];
-const MAX_IMAGES_PER_REQUEST = 3; // Batas resmi gambar per request di Groq Vision
-
-/**
- * Mengurai teks balasan JSON dari AI secara aman (termasuk jika dibungkus ```json).
- */
-function safeParseJsonObject(rawText) {
-  if (!rawText || typeof rawText !== 'string') return {};
-  const cleaned = rawText
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-
-  try {
-    const parsed = JSON.parse(cleaned);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    const match = cleaned.match(/\{[\s\S]*\}/);
-    if (match) {
-      try {
-        const parsed = JSON.parse(match[0]);
-        return parsed && typeof parsed === 'object' ? parsed : {};
-      } catch {
-        return {};
-      }
-    }
-    return {};
-  }
-}
-
-/**
- * Mengecek apakah respons error Groq disebabkan oleh batas kuota / rate limit.
- */
-function isRateLimitResponse(status, errorMessage = '') {
-  if (status === 429) return true;
-  const msg = String(errorMessage || '').toLowerCase();
-  return (
-    msg.includes('rate limit') ||
-    msg.includes('too many requests') ||
-    msg.includes('quota') ||
-    msg.includes('tokens per day') ||
-    msg.includes('requests per day') ||
-    msg.includes('requests per minute')
-  );
-}
-
-/**
- * Mengirim satu kelompok soal (chunk) ke Groq API.
- */
-async function solveChunkWithGroq(chunk, apiKey) {
-  const hasImages = chunk.some((q) => Array.isArray(q.images) && q.images.length > 0);
-
-  const systemPrompt =
-    'Kamu adalah guru ahli untuk tingkat SD, SMP, SMA, dan pengetahuan umum. ' +
-    'Jawab semua soal pilihan ganda dengan sangat teliti dan akurat (perhatikan gambar jika ada). ' +
-    'Balas HANYA dengan objek JSON valid berformat {"ID_SOAL": "HURUF_JAWABAN"} ' +
-    'di mana HURUF_JAWABAN adalah satu huruf kapital (A, B, C, D, atau E). ' +
-    'Contoh: {"q-1": "B", "q-2": "C"}';
-
-  let userContent;
-
-  if (hasImages) {
-    // Format multimodal (teks + gambar) untuk model Groq Vision
-    userContent = [
-      {
-        type: 'text',
-        text: 'Perhatikan gambar dan teks soal pilihan ganda berikut dengan teliti, lalu kembalikan HANYA JSON {"ID": "HURUF"}:'
-      }
-    ];
-
-    for (const q of chunk) {
-      const opsi = (q.options || []).map((o) => `${o.label}. ${o.text}`).join('\n');
-      userContent.push({
-        type: 'text',
-        text: `\n\nID: ${q.id}\nSoal: ${q.text}\n${opsi}`
-      });
-
-      if (Array.isArray(q.images)) {
-        for (const imgUrl of q.images) {
-          if (typeof imgUrl === 'string' && imgUrl.startsWith('data:image/')) {
-            userContent.push({
-              type: 'image_url',
-              image_url: { url: imgUrl }
-            });
-          }
-        }
-      }
-    }
-  } else {
-    // Format teks murni untuk OpenAI GPT-OSS 120B (super cepat & akurat)
-    userContent =
-      'Jawab semua soal pilihan ganda berikut dan kembalikan HANYA JSON {"ID": "HURUF"}:\n\n' +
-      chunk
-        .map((q) => {
-          const opsi = (q.options || []).map((o) => `${o.label}. ${o.text}`).join('\n');
-          return `ID: ${q.id}\nSoal: ${q.text}\n${opsi}`;
-        })
-        .join('\n\n');
-  }
-
-  // Jika soal bergambar, coba daftar model Vision secara berurutan (fallback otomatis)
-  const modelsToTry = hasImages ? VISION_MODELS : [TEXT_MODEL];
-  let sawVisionRateLimit = false;
-  let lastErrorMessage = 'Gagal menghubungi Groq API.';
-
-  for (const model of modelsToTry) {
-    const payload = {
-      model,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userContent }
-      ],
-      response_format: { type: 'json_object' },
-      temperature: 0.1
-    };
-
-    // Parameter reasoning_effort hanya untuk model teks reasoning (openai/gpt-oss-120b)
-    if (!hasImages) {
-      payload.reasoning_effort = 'low';
-    }
-
-    const response = await fetch(GROQ_API_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`
-      },
-      body: JSON.stringify(payload)
-    });
-
-    const data = await response.json().catch(() => ({}));
-    if (response.ok) {
-      const content = data?.choices?.[0]?.message?.content || '{}';
-      return safeParseJsonObject(content);
-    }
-
-    const errMsg = data?.error?.message || `Groq API merespons status ${response.status}.`;
-    lastErrorMessage = errMsg;
-
-    if (hasImages && isRateLimitResponse(response.status, errMsg)) {
-      sawVisionRateLimit = true;
-      continue; // Coba model Vision cadangan berikutnya
-    }
-
-    // Jika masih ada model cadangan lain di daftar Vision, lanjut coba
-    if (hasImages) {
-      continue;
-    }
-
-    throw new Error(errMsg);
-  }
-
-  if (hasImages && sawVisionRateLimit) {
-    const limitErr = new Error(
-      'Kuota AI baca gambar sedang habis/penuh. Silakan pilih kunci jawaban soal bergambar ini secara manual ya. (Fitur AI jawab soal teks massal tetap bisa digunakan normal).'
-    );
-    limitErr.code = 'VISION_LIMIT';
-    limitErr.statusCode = 429;
-    throw limitErr;
-  }
-
-  throw new Error(lastErrorMessage);
-}
-
-/**
- * Meminta penjelasan singkat (1-2 kalimat padat) untuk 1 soal pilihan ganda.
- */
-async function explainQuestionWithGroq(question, apiKey) {
-  const validImages = Array.isArray(question.images)
-    ? question.images
-        .filter((u) => typeof u === 'string' && u.startsWith('data:image/'))
-        .slice(0, MAX_IMAGES_PER_REQUEST)
-    : [];
-  const hasImages = validImages.length > 0;
-
-  const systemPrompt =
-    'Kamu adalah guru yang ramah dan pintar untuk tingkat SD, SMP, SMA, dan pengetahuan umum. ' +
-    'Berikan penjelasan singkat dalam bahasa Indonesia yang jelas, padat, dan mudah dipahami (maksimal 1 sampai 2 kalimat saja, tanpa basa-basi) ' +
-    'tentang alasan mengapa jawaban tersebut benar. ' +
-    'Balas HANYA dengan objek JSON valid berformat {"explanation": "teks penjelasan singkat"}.';
-
-  const opsi = (question.options || []).map((o) => `${o.label}. ${o.text}`).join('\n');
-  const keyInfo = question.correctKey
-    ? `\nKunci Jawaban: ${question.correctKey}`
-    : '\n(Tentukan jawaban yang paling tepat lalu jelaskan singkat alasannya)';
-
-  const textPrompt = `Jelaskan secara singkat (1-2 kalimat) alasan jawaban soal pilihan ganda berikut:\n\nSoal: ${question.text}\n${opsi}${keyInfo}`;
-
-  let userContent;
-  if (hasImages) {
-    userContent = [{ type: 'text', text: textPrompt }];
-    for (const imgUrl of validImages) {
-      userContent.push({
-        type: 'image_url',
-        image_url: { url: imgUrl }
-      });
-    }
-  } else {
-    userContent = textPrompt;
-  }
-
-  const modelsToTry = hasImages ? VISION_MODELS : [TEXT_MODEL];
-  let sawVisionRateLimit = false;
-  let lastErrorMessage = 'Gagal menghubungi Groq API.';
-
-  for (const model of modelsToTry) {
-    const payload = {
-      model,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userContent }
-      ],
-      response_format: { type: 'json_object' },
-      temperature: 0.2
-    };
-
-    if (!hasImages) {
-      payload.reasoning_effort = 'low';
-    }
-
-    const response = await fetch(GROQ_API_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`
-      },
-      body: JSON.stringify(payload)
-    });
-
-    const data = await response.json().catch(() => ({}));
-    if (response.ok) {
-      const content = data?.choices?.[0]?.message?.content || '{}';
-      const parsed = safeParseJsonObject(content);
-      const explanation =
-        typeof parsed?.explanation === 'string' && parsed.explanation.trim()
-          ? parsed.explanation.trim()
-          : '';
-      if (explanation) {
-        return explanation;
-      }
-      throw new Error('AI belum mengembalikan teks penjelasan.');
-    }
-
-    const errMsg = data?.error?.message || `Groq API merespons status ${response.status}.`;
-    lastErrorMessage = errMsg;
-
-    if (hasImages && isRateLimitResponse(response.status, errMsg)) {
-      sawVisionRateLimit = true;
-      continue;
-    }
-
-    if (hasImages) {
-      continue;
-    }
-
-    throw new Error(errMsg);
-  }
-
-  if (hasImages && sawVisionRateLimit) {
-    const limitErr = new Error(
-      'Kuota AI baca gambar sedang habis/penuh. Penjelasan untuk soal bergambar belum bisa dibuat saat ini.'
-    );
-    limitErr.code = 'VISION_LIMIT';
-    limitErr.statusCode = 429;
-    throw limitErr;
-  }
-
-  throw new Error(lastErrorMessage);
-}
-
-module.exports = async function handler(req, res) {
-  // Izinkan akses dari GitHub Pages (CORS)
+export default async function handler(req, res) {
+  // Pengaturan CORS agar GitHub Pages bisa mengakses Vercel
+  res.setHeader('Access-Control-Allow-Credentials', true);
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version'
+  );
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
   }
 
   if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Gunakan metode POST.' });
+    return res.status(405).json({ error: 'Method tidak diizinkan. Gunakan POST.' });
   }
 
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) {
-    return res.status(500).json({ error: 'GROQ_API_KEY belum dipasang di Vercel.' });
+  const GROQ_API_KEY = process.env.GROQ_API_KEY;
+  if (!GROQ_API_KEY) {
+    return res.status(500).json({ error: 'GROQ_API_KEY belum diatur di Environment Variables Vercel.' });
   }
 
   try {
-    const { mode, question, questions } = req.body || {};
+    const {
+      mode = 'batch', // 'batch' | 'single' | 'explain'
+      questions = [],
+      question = null,
+      image = null,
+      readingContext = ''
+    } = req.body || {};
 
-    // Mode khusus penjelasan singkat (on-demand per 1 soal)
+    // Pengaman otomatis: potong teks bacaan jika lebih dari 12.000 karakter agar aman dari limit token
+    const safeReadingContext =
+      typeof readingContext === 'string' && readingContext.trim().length > 0
+        ? readingContext.trim().slice(0, 12000)
+        : '';
+
+    const contextInstruction = safeReadingContext
+      ? `\n\n=== BAHAN BACAAN / CERITA / CATATAN DARI DOKUMEN ===\n${safeReadingContext}\n=== AKHIR BAHAN BACAAN ===\nInstruksi penting: Jika soal merujuk pada bacaan, cerita, tokoh, atau angka di atas, jawablah 100% berdasarkan bahan bacaan tersebut. Jika soal tidak berhubungan dengan bahan bacaan di atas, gunakan pengetahuan umum yang benar.`
+      : '';
+
+    // 1. MODE PENJELASAN SINGKAT (On-Demand)
     if (mode === 'explain') {
-      if (!question || !question.text) {
-        return res.status(400).json({ error: 'Data soal untuk penjelasan tidak valid.' });
+      if (!question) {
+        return res.status(400).json({ error: 'Data soal tidak ditemukan.' });
       }
-      const explanation = await explainQuestionWithGroq(question, apiKey);
+
+      const prompt = `Berikan penjelasan singkat, jelas, dan mudah dipahami siswa sekolah (maksimal 2-4 kalimat) mengapa jawaban yang benar untuk soal berikut adalah opsi tersebut. Jika soal matematika/hitungan, tuliskan langkah hitung singkatnya.${contextInstruction}
+
+Soal: ${question.text || question.soal || ''}
+Pilihan:
+A. ${question.options?.A || question.a || ''}
+B. ${question.options?.B || question.b || ''}
+C. ${question.options?.C || question.c || ''}
+D. ${question.options?.D || question.d || ''}
+Kunci Jawaban: ${question.answer || question.jawaban || ''}`;
+
+      const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${GROQ_API_KEY}`
+        },
+        body: JSON.stringify({
+          model: 'openai/gpt-oss-120b',
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Kamu adalah guru les privat yang ramah dan ringkas. Jelaskan alasan jawaban benar secara langsung tanpa basa-basi dalam bahasa Indonesia.'
+            },
+            { role: 'user', content: prompt }
+          ],
+          temperature: 0.2,
+          max_tokens: 300
+        })
+      });
+
+      const data = await groqRes.json();
+      if (!groqRes.ok) {
+        return res.status(groqRes.status).json({ error: data.error?.message || 'Gagal memanggil Groq API.' });
+      }
+
+      const explanation = data.choices?.[0]?.message?.content?.trim() || 'Penjelasan tidak tersedia.';
       return res.status(200).json({ explanation });
     }
 
+    // 2. MODE JAWAB SATUAN (Termasuk Soal Bergambar)
+    if (mode === 'single') {
+      if (!question) {
+        return res.status(400).json({ error: 'Data soal tidak ditemukan.' });
+      }
+
+      const textPrompt = `Tentukan satu huruf jawaban yang paling benar (A, B, C, atau D) untuk soal berikut. Balas HANYA dengan 1 huruf kapital (A/B/C/D) tanpa penjelasan tambahan.${contextInstruction}
+
+Soal: ${question.text || question.soal || ''}
+A. ${question.options?.A || question.a || ''}
+B. ${question.options?.B || question.b || ''}
+C. ${question.options?.C || question.c || ''}
+D. ${question.options?.D || question.d || ''}`;
+
+      const userContent = image
+        ? [
+            { type: 'text', text: textPrompt },
+            { type: 'image_url', image_url: { url: image } }
+          ]
+        : textPrompt;
+
+      const model = image
+        ? 'meta-llama/llama-4-scout-17b-16e-instruct'
+        : 'openai/gpt-oss-120b';
+
+      const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${GROQ_API_KEY}`
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            {
+              role: 'system',
+              content: 'Kamu adalah asisten pembuat kunci jawaban akurat. Balas HANYA dengan satu huruf: A, B, C, atau D.'
+            },
+            { role: 'user', content: userContent }
+          ],
+          temperature: 0.1,
+          max_tokens: 10
+        })
+      });
+
+      const data = await groqRes.json();
+      if (!groqRes.ok) {
+        return res.status(groqRes.status).json({ error: data.error?.message || 'Gagal memanggil Groq API.' });
+      }
+
+      const rawAnswer = data.choices?.[0]?.message?.content?.trim().toUpperCase() || '';
+      const match = rawAnswer.match(/[ABCD]/);
+      return res.status(200).json({ answer: match ? match[0] : '' });
+    }
+
+    // 3. MODE JAWAB MASSAL (Batch)
     if (!Array.isArray(questions) || questions.length === 0) {
       return res.status(400).json({ error: 'Daftar soal kosong.' });
     }
 
-    // Bagi otomatis jika jumlah gambar melebihi batas 3 gambar per request
-    const chunks = [];
-    let currentChunk = [];
-    let currentImageCount = 0;
+    const formattedQuestions = questions
+      .map((q, idx) => {
+        const num = q.number || q.id || idx + 1;
+        return `${num}. ${q.text || q.soal || ''}
+A. ${q.options?.A || q.a || ''}
+B. ${q.options?.B || q.b || ''}
+C. ${q.options?.C || q.c || ''}
+D. ${q.options?.D || q.d || ''}`;
+      })
+      .join('\n\n');
 
-    for (const q of questions) {
-      const validImages = Array.isArray(q.images)
-        ? q.images.filter((u) => typeof u === 'string' && u.startsWith('data:image/')).slice(0, MAX_IMAGES_PER_REQUEST)
-        : [];
-      const sanitizedQ = { ...q, images: validImages };
+    const batchPrompt = `Jawab semua soal pilihan ganda berikut. Kembalikan hasil HANYA dalam format JSON valid berupa objek dengan key nomor soal dan value huruf jawaban (A/B/C/D), contoh: {"1":"A","2":"C"}. Jangan tambahkan teks lain di luar JSON.${contextInstruction}
 
-      if (
-        currentChunk.length > 0 &&
-        currentImageCount + validImages.length > MAX_IMAGES_PER_REQUEST
-      ) {
-        chunks.push(currentChunk);
-        currentChunk = [];
-        currentImageCount = 0;
-      }
+DAFTAR SOAL:
+${formattedQuestions}`;
 
-      currentChunk.push(sanitizedQ);
-      currentImageCount += validImages.length;
-    }
-
-    if (currentChunk.length > 0) {
-      chunks.push(currentChunk);
-    }
-
-    const mergedAnswers = {};
-    for (const chunk of chunks) {
-      const chunkAnswers = await solveChunkWithGroq(chunk, apiKey);
-      Object.assign(mergedAnswers, chunkAnswers);
-    }
-
-    return res.status(200).json({ answers: mergedAnswers });
-  } catch (err) {
-    if (err?.code === 'VISION_LIMIT' || err?.statusCode === 429) {
-      return res.status(429).json({
-        code: 'VISION_LIMIT',
-        error:
-          err.message ||
-          'Kuota AI baca gambar sedang habis/penuh. Silakan isi soal bergambar secara manual.'
-      });
-    }
-
-    return res.status(500).json({
-      error: err.message || 'Terjadi kesalahan pada server jembatan AI.'
+    const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${GROQ_API_KEY}`
+      },
+      body: JSON.stringify({
+        model: 'openai/gpt-oss-120b',
+        messages: [
+          {
+            role: 'system',
+            content: 'Kamu adalah asisten pembuat kunci jawaban sekolah yang sangat presisi. Balas HANYA dengan JSON valid.'
+          },
+          { role: 'user', content: batchPrompt }
+        ],
+        temperature: 0.1,
+        response_format: { type: 'json_object' }
+      })
     });
+
+    const data = await groqRes.json();
+    if (!groqRes.ok) {
+      return res.status(groqRes.status).json({ error: data.error?.message || 'Gagal memanggil Groq API.' });
+    }
+
+    const content = data.choices?.[0]?.message?.content || '{}';
+    const answers = JSON.parse(content);
+
+    return res.status(200).json({ answers });
+  } catch (err) {
+    return res.status(500).json({ error: 'Terjadi kesalahan server: ' + err.message });
   }
 }
